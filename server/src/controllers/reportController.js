@@ -384,9 +384,93 @@ const createConsent = async (req, res) => {
     }
 };
 
+const withdrawConsent = async (req, res) => {
+    const reportId = req.survivor.report_id;
+    const { organization_id } = req.body;
+
+    if (
+        typeof organization_id !== "string" ||
+        organization_id.trim() === ""
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Valid organization_id is required"
+        });
+    }
+
+    let client;
+
+    try {
+        client = await pool.connect();
+
+        await client.query("BEGIN");
+
+        // Withdraw only this survivor's consent for this organization.
+        const result = await client.query(
+            `UPDATE consents
+             SET withdrawn_at = NOW()
+             WHERE report_id = $1
+               AND organization_id = $2
+               AND withdrawn_at IS NULL
+             RETURNING id`,
+            [reportId, organization_id]
+        );
+
+        if (result.rows.length === 0) {
+            await client.query("ROLLBACK");
+
+            return res.status(404).json({
+                success: false,
+                message: "No active consent found"
+            });
+        }
+
+        // Stop the organization from continuing the referral.
+        await client.query(
+            `UPDATE referrals
+             SET status = 'withdrawn',
+                 updated_at = NOW()
+             WHERE report_id = $1
+               AND organization_id = $2
+               AND status IN ('sent', 'accepted', 'in_progress')`,
+            [reportId, organization_id]
+        );
+
+        await client.query("COMMIT");
+
+        return res.status(200).json({
+            success: true,
+            message: "Consent withdrawn successfully"
+        });
+
+    } catch (error) {
+        if (client) {
+            try {
+                await client.query("ROLLBACK");
+            } catch (rollbackError) {
+                console.error("Rollback error:", rollbackError.message);
+            }
+        }
+
+        console.error("Withdraw consent error:", error.message);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to withdraw consent"
+        });
+
+    } finally {
+        if (client) {
+            client.release();
+        }
+    }
+};
+
+
 module.exports = {
     submitReport,
     getMyReport,
     getMatchingOrganizations,
-    createConsent
+    createConsent,
+    withdrawConsent
 };
