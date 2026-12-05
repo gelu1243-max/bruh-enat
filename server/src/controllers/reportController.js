@@ -160,5 +160,163 @@ const submitReport = async (req, res) => {
         }
     }
 };
+const getMyReport = async (req, res) => {
+    try {
+        const reportId = req.survivor.report_id;
 
-module.exports = { submitReport };
+        const result = await pool.query(
+            `SELECT
+                case_code,
+                status,
+                language,
+                created_at,
+                updated_at
+             FROM reports
+             WHERE id = $1`,
+            [reportId]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Report not found"
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            data: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error("Get report error:", error.message);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to retrieve report"
+        });
+    }
+};
+const createConsent = async (req, res) => {
+    const { organization_id, service_type, fields_shared } = req.body;
+    const reportId = req.survivor.report_id;
+
+    const allowedServices = [
+        "medical",
+        "legal",
+        "psychological",
+        "shelter",
+        "protection"
+    ];
+
+    const allowedFields = [
+        "area",
+        "category",
+        "description",
+        "language"
+    ];
+
+    if (
+        typeof organization_id !== "string" ||
+        !allowedServices.includes(service_type) ||
+        !Array.isArray(fields_shared) ||
+        fields_shared.length === 0 ||
+        !fields_shared.every(field => allowedFields.includes(field)) ||
+        new Set(fields_shared).size !== fields_shared.length
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid consent information"
+        });
+    }
+
+    const client = await pool.connect();
+
+    try {
+        await client.query("BEGIN");
+
+        // Verify that this organization is eligible for this report and service.
+        const match = await client.query(
+            `SELECT o.id
+             FROM reports r
+             JOIN report_support_needs rsn
+                ON rsn.report_id = r.id
+             JOIN organizations o
+                ON o.id = $2
+             JOIN organization_services os
+                ON os.organization_id = o.id
+             JOIN organization_areas oa
+                ON oa.organization_id = o.id
+             WHERE r.id = $1
+               AND rsn.service_type = $3
+               AND os.service_type = $3
+               AND oa.area_id = r.area_id
+               AND o.verification_status = 'verified'
+               AND o.is_available = TRUE`,
+            [reportId, organization_id, service_type]
+        );
+
+        if (match.rows.length === 0) {
+            await client.query("ROLLBACK");
+
+            return res.status(400).json({
+                success: false,
+                message: "Organization is not eligible for this referral"
+            });
+        }
+
+        // Update existing active consent, or create a new one.
+        const existingConsent = await client.query(
+            `UPDATE consents
+             SET fields_shared = $3,
+                 granted_at = NOW()
+             WHERE report_id = $1
+               AND organization_id = $2
+               AND withdrawn_at IS NULL
+             RETURNING id`,
+            [reportId, organization_id, fields_shared]
+        );
+
+        if (existingConsent.rows.length === 0) {
+            await client.query(
+                `INSERT INTO consents
+                    (report_id, organization_id, fields_shared, granted_at)
+                 VALUES ($1, $2, $3, NOW())`,
+                [reportId, organization_id, fields_shared]
+            );
+        }
+
+        // Create the referral only after consent is recorded.
+        await client.query(
+            `INSERT INTO referrals
+                (report_id, organization_id, service_type, status)
+             VALUES ($1, $2, $3, 'sent')
+             ON CONFLICT (report_id, organization_id, service_type)
+             DO UPDATE SET
+                status = 'sent',
+                updated_at = NOW()`,
+            [reportId, organization_id, service_type]
+        );
+
+        await client.query("COMMIT");
+
+        return res.status(201).json({
+            success: true,
+            message: "Consent recorded and referral created"
+        });
+
+    } catch (error) {
+        await client.query("ROLLBACK");
+        console.error("Consent error:", error.message);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to process consent"
+        });
+
+    } finally {
+        client.release();
+    }
+};
+
+module.exports = { submitReport, getMyReport, createConsent };
