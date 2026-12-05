@@ -3,13 +3,13 @@ const pool = require("../config/db");
 
 const getConsentedReports = async (req, res) => {
     try {
+        // Get organization ID from the authenticated staff JWT.
         const organizationId =
             req.organizationUser.organization_id;
 
         const result = await pool.query(
             `SELECT
                 r.id AS report_id,
-                r.case_code,
                 r.language,
                 r.category_id,
                 r.area_id,
@@ -23,15 +23,16 @@ const getConsentedReports = async (req, res) => {
              JOIN consents c
                 ON c.report_id = rf.report_id
                AND c.organization_id = rf.organization_id
+               AND c.withdrawn_at IS NULL
              WHERE rf.organization_id = $1
                AND rf.status IN ('sent', 'accepted', 'in_progress')
-               AND c.withdrawn_at IS NULL
              ORDER BY rf.created_at DESC`,
             [organizationId]
         );
 
+        // Return only the fields the survivor explicitly approved.
         const reports = result.rows.map(report => {
-            const allowedFields = report.fields_shared;
+            const allowedFields = report.fields_shared || [];
 
             const data = {
                 report_id: report.report_id,
@@ -65,7 +66,10 @@ const getConsentedReports = async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Consented reports error:", error.message);
+        console.error(
+            "Consented reports error:",
+            error.message
+        );
 
         return res.status(500).json({
             success: false,

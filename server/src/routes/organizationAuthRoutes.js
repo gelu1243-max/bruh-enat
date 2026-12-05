@@ -1,6 +1,9 @@
 
 const express = require("express");
 const router = express.Router();
+const {
+    updateReferralStatus
+} = require("../controllers/organizationReferralController");
 
 const {
     organizationLogin
@@ -21,6 +24,11 @@ router.get(
     "/reports",
     organizationAuth,
     getConsentedReports
+);
+router.patch(
+    "/referrals/:referralId/status",
+    organizationAuth,
+    updateReferralStatus
 );
 
 module.exports = router;

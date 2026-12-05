@@ -197,6 +197,71 @@ const getMyReport = async (req, res) => {
         });
     }
 };
+
+const getMatchingOrganizations = async (req, res) => {
+    try {
+        const reportId = req.survivor.report_id;
+
+        // Get the report's area
+        const reportResult = await pool.query(
+            `SELECT area_id
+             FROM reports
+             WHERE id = $1`,
+            [reportId]
+        );
+
+        if (reportResult.rows.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Report not found"
+            });
+        }
+
+        const areaId = reportResult.rows[0].area_id;
+
+        // Get the requested services
+        const needsResult = await pool.query(
+            `SELECT service_type
+             FROM report_support_needs
+             WHERE report_id = $1`,
+            [reportId]
+        );
+
+        const serviceTypes = needsResult.rows.map(
+            row => row.service_type
+        );
+
+        // Unsure requests require coordinator review
+        if (serviceTypes.includes("unsure")) {
+            return res.status(200).json({
+                success: true,
+                message: "Coordinator review is required",
+                organizations: []
+            });
+        }
+
+        // Find eligible organizations
+        const organizations = await findMatchingOrganizations(
+            serviceTypes,
+            areaId
+        );
+
+        return res.status(200).json({
+            success: true,
+            count: organizations.length,
+            organizations
+        });
+
+    } catch (error) {
+        console.error("Matching organizations error:", error.message);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to retrieve matching organizations"
+        });
+    }
+};
+
 const createConsent = async (req, res) => {
     const { organization_id, service_type, fields_shared } = req.body;
     const reportId = req.survivor.report_id;
@@ -319,4 +384,9 @@ const createConsent = async (req, res) => {
     }
 };
 
-module.exports = { submitReport, getMyReport, createConsent };
+module.exports = {
+    submitReport,
+    getMyReport,
+    getMatchingOrganizations,
+    createConsent
+};
